@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+crackmark_finetuned.pt
+*.ckpt
+.DS_Store

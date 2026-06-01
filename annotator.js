@@ -662,7 +662,30 @@ async function doSave() {
 
   if (!ok) return;
   savedCount++;
+
+  // Capture current state before advance() switches to the next image
+  const fileForTrain = currentFileObj;
+  const maskForTrain = buildFinalMask();
+  submitFinetune(fileForTrain, maskForTrain); // fire-and-forget
+
   advance();
+}
+
+async function submitFinetune(file, maskCanvas) {
+  try {
+    const blob = await new Promise(res => maskCanvas.toBlob(res, 'image/png'));
+    const form = new FormData();
+    form.append('image', file);
+    form.append('mask', blob, 'mask.png');
+    form.append('steps', '5');
+    const res  = await fetch('/finetune', { method: 'POST', body: form });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    toast(`Model updated from correction — loss: ${data.loss.toFixed(4)}`, 'ok', 5000);
+  } catch (e) {
+    if (e.name !== 'AbortError')
+      toast('Fine-tuning failed: ' + e.message, 'err');
+  }
 }
 
 function advance() {
