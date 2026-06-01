@@ -286,6 +286,12 @@ function renderMaskFull() {
 function drawStrokeOnCanvas(ctx, stroke, ir) {
   if (!stroke.pts.length) return;
 
+  // Refined bitmap available → draw it on mask canvas; raw overlay keeps the teal vector
+  if (stroke.mode === 'draw' && stroke.refinedBitmap && ir === maskIR) {
+    ctx.drawImage(stroke.refinedBitmap, ir.x, ir.y, ir.w, ir.h);
+    return;
+  }
+
   const scale = ir.w / imgW;
   const ox    = ir.x, oy = ir.y;
   const isRaw = (ir === rawIR);
@@ -446,7 +452,13 @@ function endStroke() {
   if (!isDrawing) return;
   isDrawing = false;
   activeIR  = null;
-  if (curStroke?.pts.length) strokes.push(curStroke);
+  if (curStroke?.pts.length) {
+    strokes.push(curStroke);
+    // Draw strokes on the raw (left) panel get crack-fitted automatically
+    if (curStroke.mode === 'draw' && curStroke.src === 'raw') {
+      refineLastStroke(strokes.length - 1, curStroke);
+    }
+  }
   curStroke = null;
   updateUndoButton();
 }
@@ -591,6 +603,11 @@ function buildFinalMask() {
   }
 
   for (const s of strokes) {
+    // Refined draw strokes use crack-fitted bitmap at full resolution
+    if (s.mode === 'draw' && s.refinedBitmap) {
+      ctx.drawImage(s.refinedBitmap, 0, 0, imgW, imgH);
+      continue;
+    }
     ctx.save();
     ctx.lineCap   = 'round';
     ctx.lineJoin  = 'round';
@@ -612,6 +629,66 @@ function buildFinalMask() {
   }
 
   return canvas;
+}
+
+// ── Stroke refinement ─────────────────────────────────────────────────────────
+
+async function refineLastStroke(idx, stroke) {
+  // Render the uniform stroke as a white-on-black mask at full image resolution
+  const oc  = new OffscreenCanvas(imgW, imgH);
+  const oct = oc.getContext('2d');
+  oct.fillStyle = '#000';
+  oct.fillRect(0, 0, imgW, imgH);
+  oct.lineCap = 'round'; oct.lineJoin = 'round';
+  oct.lineWidth    = stroke.sz;
+  oct.strokeStyle  = oct.fillStyle = '#fff';
+  const pts = stroke.pts;
+  if (pts.length === 1) {
+    oct.beginPath();
+    oct.arc(pts[0].x, pts[0].y, stroke.sz / 2, 0, Math.PI * 2);
+    oct.fill();
+  } else {
+    oct.beginPath();
+    oct.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) oct.lineTo(pts[i].x, pts[i].y);
+    oct.stroke();
+  }
+
+  const strokeBlob = await oc.convertToBlob({ type: 'image/png' });
+  const form = new FormData();
+  form.append('image', currentFileObj);
+  form.append('stroke_mask', strokeBlob, 'stroke.png');
+
+  try {
+    const res = await fetch('/refine-stroke', { method: 'POST', body: form });
+    if (!res.ok) return;                            // silently keep vector stroke
+
+    const refined = await decodeMaskBlob(await res.blob(), imgW, imgH);
+    const bitmap  = await _maskToBitmap(refined, imgW, imgH);
+
+    // Only apply if the stroke hasn't been undone in the meantime
+    if (strokes[idx] === stroke) {
+      strokes[idx] = { ...stroke, refinedMask: refined, refinedBitmap: bitmap };
+      redrawStrokeCanvas();
+      renderMaskFull();
+    }
+  } catch (_) { /* silently fall back to vector stroke */ }
+}
+
+async function _maskToBitmap(mask, w, h) {
+  const oc  = new OffscreenCanvas(w, h);
+  const ctx = oc.getContext('2d');
+  const id  = ctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    if (mask[i]) {
+      id.data[i * 4]     = 255;
+      id.data[i * 4 + 1] = 255;
+      id.data[i * 4 + 2] = 255;
+      id.data[i * 4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(id, 0, 0);
+  return createImageBitmap(oc);
 }
 
 async function saveMask() {

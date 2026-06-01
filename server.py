@@ -166,6 +166,101 @@ def analyze():
     return Response(png.tobytes(), mimetype='image/png')
 
 
+@app.route('/refine-stroke', methods=['POST'])
+def refine_stroke():
+    if 'image' not in request.files or 'stroke_mask' not in request.files:
+        return Response('Missing image or stroke_mask', status=400)
+
+    img_raw  = request.files['image'].read()
+    mask_raw = request.files['stroke_mask'].read()
+
+    gray = cv2.imdecode(np.frombuffer(img_raw, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        try:
+            gray = np.array(PILImage.open(io.BytesIO(img_raw)).convert('L'))
+        except Exception as e:
+            return Response(f'Cannot decode image: {e}', status=400)
+
+    stroke_mask = cv2.imdecode(np.frombuffer(mask_raw, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if stroke_mask is None:
+        return Response('Cannot decode stroke_mask', status=400)
+
+    result = _refine_stroke_mask(gray, stroke_mask)
+    _, png  = cv2.imencode('.png', result)
+    return Response(png.tobytes(), mimetype='image/png')
+
+
+def _refine_stroke_mask(gray: np.ndarray, stroke_mask: np.ndarray) -> np.ndarray:
+    """Fit a uniform brush stroke to the actual crack pixels in the image.
+
+    Steps:
+      1. Dilate the stroke → search region (tolerates off-center drawing).
+      2. Top-hat saliency in the crop (same family as crack_segment.py).
+      3. Threshold → keep only components that overlap the drawn stroke.
+      4. Fall back to the original stroke if no crack is detectable.
+    """
+    from crack_segment import gaussian_tophat, remove_illumination
+
+    H, W       = gray.shape
+    stroke_bin = (stroke_mask > 127).astype(np.uint8)
+
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
+    search = cv2.dilate(stroke_bin, kernel)
+
+    ys, xs = np.where(search > 0)
+    if len(xs) == 0:
+        return np.zeros((H, W), np.uint8)
+
+    pad = 15
+    x1, y1 = max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad)
+    x2, y2 = min(W, int(xs.max()) + pad + 1), min(H, int(ys.max()) + pad + 1)
+
+    gray_crop   = gray[y1:y2, x1:x2]
+    search_crop = search[y1:y2, x1:x2]
+    stroke_crop = stroke_bin[y1:y2, x1:x2]
+
+    # Denoise then illumination removal with sigma scaled to patch size
+    denoised = cv2.fastNlMeansDenoising(gray_crop, h=7, templateWindowSize=7, searchWindowSize=15)
+    sigma    = max(10, min(50, min(gray_crop.shape) // 3))
+    norm     = remove_illumination(denoised, sigma=sigma)
+
+    # Top-hat at two scales — captures hairline and wider cracks
+    saliency = np.maximum(
+        gaussian_tophat(norm, sigma=4),
+        gaussian_tophat(norm, sigma=8),
+    )
+
+    region_vals = saliency[search_crop > 0]
+    if len(region_vals) == 0 or int(region_vals.max()) < 5:
+        # No detectable crack — return original stroke unchanged
+        result = np.zeros((H, W), np.uint8)
+        result[y1:y2, x1:x2] = stroke_crop * 255
+        return result
+
+    thresh = max(5, int(region_vals.max() * 0.25))
+    binary = ((saliency > thresh) & (search_crop > 0)).astype(np.uint8)
+
+    # Bridge small gaps
+    close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    binary  = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, close_k)
+
+    # Keep only components that overlap the original stroke
+    num_labels, labels = cv2.connectedComponents(binary)
+    kept = np.zeros_like(binary)
+    for lbl in range(1, num_labels):
+        comp = (labels == lbl).astype(np.uint8)
+        if (comp & stroke_crop).sum() > 0:
+            kept |= comp
+
+    # Fall back if the result is too sparse
+    if kept.sum() < 0.10 * max(1, int(stroke_crop.sum())):
+        kept = stroke_crop
+
+    result = np.zeros((H, W), np.uint8)
+    result[y1:y2, x1:x2] = kept * 255
+    return result
+
+
 @app.route('/finetune', methods=['POST'])
 def finetune():
     if 'image' not in request.files or 'mask' not in request.files:
