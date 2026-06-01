@@ -1,6 +1,6 @@
 # CrackMark
 
-A road crack detection and annotation tool with online learning. Load a folder of road surface photographs, get automatic crack masks from a trained deep-learning model, refine them manually, and save. Every time you save a corrected mask the model fine-tunes itself on your correction — so it gets better the more you use it.
+A road crack detection and annotation tool with online supervised learning. Load a folder of road surface photographs, get automatic crack masks from a trained deep-learning model, review and correct them manually, and save. Every correction fine-tunes the model so it gets better over time.
 
 ---
 
@@ -19,10 +19,10 @@ A road crack detection and annotation tool with online learning. Load a folder o
 ## Requirements
 
 - Python 3.11
-- Google Chrome or Microsoft Edge (required for the native folder save feature)
+- Google Chrome or Microsoft Edge (required for native folder save and OffscreenCanvas)
 - A trained `HybridGraphUNet` checkpoint (ResNet34d encoder + GNN bottleneck)
 
-Install the Python dependencies:
+Install Python dependencies:
 
 ```bash
 pip install flask opencv-python numpy scikit-image pillow torch torchvision timm
@@ -37,7 +37,7 @@ pip install flask opencv-python numpy scikit-image pillow torch torchvision timm
 3. Run the server:
 
 ```bash
-python server.py
+/opt/homebrew/opt/python@3.11/bin/python3.11 server.py
 ```
 
 4. Open `http://localhost:5001` in Chrome or Edge
@@ -50,7 +50,7 @@ The terminal will print:
   CrackMark — open http://localhost:5001 in Chrome
 ```
 
-> **Note:** macOS reserves port 5000 for AirPlay. CrackMark runs on **port 5001**.
+> **Note:** macOS AirPlay occupies port 5000. CrackMark runs on **port 5001**.
 
 ---
 
@@ -62,7 +62,7 @@ CrackMark uses `HybridGraphUNet` — a pretrained ResNet34d CNN encoder fused wi
 |---|---|---|
 | `crack_iou=0.7076.ckpt` | 18 | **0.7076** (in use) |
 
-The checkpoint path is configured at the top of `server.py`. On first startup it loads from the original checkpoint. After any fine-tuning session it loads from `crackmark_finetuned.pt` (saved in the same folder as `server.py`).
+The checkpoint path is configured at the top of `server.py`. On first startup it loads from the original checkpoint. After any fine-tuning session it loads from `crackmark_finetuned.pt` (saved alongside `server.py`).
 
 ---
 
@@ -70,111 +70,111 @@ The checkpoint path is configured at the top of `server.py`. On first startup it
 
 ### Step 1 — Select your source images
 
-On the import screen, click **Browse** next to **Source Images**.
-
-A file picker will open. Navigate into the folder that contains your road photographs and click **Select Folder**. The tool will scan for all supported image files inside it and show you a count.
+Click **Browse** next to **Source Images** on the import screen. Navigate to your folder of road photographs and click **Select Folder**. The tool scans for all supported image files and shows a count.
 
 Supported formats: `.png` `.jpg` `.jpeg` `.bmp` `.tiff` `.tif` `.webp`
 
-Images are sorted alphabetically with numeric ordering, so `image2` comes before `image10`.
+Images are sorted alphabetically with numeric ordering (`image2` before `image10`).
 
 ---
 
 ### Step 2 — Select your output folder
 
-Click **Browse** next to **Save Masks To**.
-
-This is the folder where your finished mask PNG files will be saved. You can create a new empty folder here if you want to keep masks separate from your source images.
-
-If your browser does not support the folder picker (non-Chromium browsers), the tool will fall back to downloading each mask as a file through the browser instead.
+Click **Browse** next to **Save Masks To**. This is where finished mask PNG files will be written. If your browser doesn't support the folder picker, masks download through the browser instead.
 
 ---
 
 ### Step 3 — Start annotating
 
-Click **Start Annotating**. The tool will load your images one by one into the editor.
+Click **Start Annotating**. Images load one by one into the editor.
 
 ---
 
 ## The Editor
 
-The editor is split into two panels.
+The editor is split into two panels separated by a draggable divider.
 
-**Left panel** shows the original photograph. You can draw on it here too, and your strokes will mirror across to the mask on the right.
-
-**Right panel** shows the crack mask. White pixels represent detected cracks. Black is background.
-
-A thin draggable bar sits between the two panels. Drag it left or right to resize the panels.
+**Left panel** — original photograph. Draw on it to add missed cracks.  
+**Right panel** — crack mask. White = crack, black = background.
 
 ---
 
 ### Detection status chip
 
-The small pill in the header bar shows the current state of the automatic detection:
-
 | Status | Meaning |
 | --- | --- |
-| Analyzing… | Model is running inference on the current image |
-| AI Ready | Detection finished, mask is showing |
-| No server | `server.py` is not running — work manually |
-| AI cleared | You removed the auto detection for this image |
+| Analyzing… | Model running inference on current image |
+| AI Ready | Detection finished, mask showing |
+| No server | `server.py` not running — draw manually |
+| AI cleared | Auto-detection removed for this image |
 
-Detection runs automatically when each image loads and re-runs any time you move the Sensitivity slider.
+Detection runs automatically on image load and re-runs when you move the Sensitivity slider.
 
 ---
 
 ### Sensitivity slider
 
-Located in the header bar. Range is 10% to 50%. Default is 30%.
+Range 10%–50%, default 30%. Controls the **crack probability threshold** on the model's softmax output.
 
-The slider controls the **crack probability threshold** applied to the model's softmax output.
+- **Lower** → lower threshold → more pixels classified as crack (more detections, more noise)
+- **Higher** → higher threshold → only high-confidence pixels (fewer detections, cleaner)
 
-**Lower value** — threshold is lower, so more pixels are classified as crack. More detections, including faint cracks, but also more false positives.
-
-**Higher value** — only high-confidence crack pixels are kept. Cleaner result with fewer detections.
-
-Moving the slider triggers a new detection pass immediately, cancelling the previous one.
+Moving the slider cancels the previous request and fires a new one immediately.
 
 ---
 
 ### Drawing on the mask
 
-Use the tools in the right panel toolbar to correct the auto-generated mask.
+**Draw mode** — paints white (crack) onto the mask. Drawing on the **left panel** shows a teal overlay and mirrors to the mask simultaneously.
 
-**Draw mode** paints white onto the mask, adding cracks. When drawing on the left (original) panel in draw mode, a teal overlay shows where you are drawing and the strokes appear as white on the mask simultaneously.
+> **Smart crack fitting:** Every stroke you draw on the left panel is automatically pixel-fitted to the actual crack shape. You draw with a uniform brush; within half a second the mask snaps to the real crack width — thin where the crack is hairline, wide where it is thicker. The teal overlay stays showing what you drew; the right panel shows the fitted result. If no crack is detectable in the drawn area the original stroke is kept as-is.
 
-**Erase mode** paints black onto the mask, removing false detections. Works on both panels.
+**Erase mode** — paints black (background) onto the mask, removing false detections. Works on both panels. Erase strokes layer correctly on top of refined crack strokes.
 
-**Brush size** can be set with the slider or by typing a number directly into the number input. Range is 2 to 60 pixels.
+**Brush size** — set with the slider or the number input. Range 2–60 pixels.
 
 ---
 
 ### Toolbar buttons
 
-**Undo** removes the last stroke you drew. You can undo multiple times, one stroke at a time.
+**Undo** — removes the last stroke, one at a time.
 
-**Reset Edits** removes all your manual strokes and returns the mask to the auto-detection result. A confirmation prompt will appear.
+**Reset Edits** — removes all manual strokes and returns to the AI prediction. Confirmation required.
 
-**Remove AI Detections** (in the header bar) clears the automatic detection entirely. The mask goes black and you can draw everything manually. Useful when the auto-detection is completely wrong for a particular image.
+**Remove AI Detections** — clears the model's output entirely. Mask goes black. Draw everything manually. Useful when the model is completely wrong for a particular image.
+
+---
+
+### How the model mask is refined
+
+The model tends to produce blobs slightly wider than the actual crack. Before showing the mask, the server runs a pixel-fitting step on every detected blob:
+
+1. Each blob is processed independently with its own local contrast threshold
+2. Top-hat saliency (dark-relative-to-background) is computed in the blob region
+3. Only the darkest 40% of local peak pixels survive — these are the actual crack core
+4. Small morphological closing bridges hairline breaks
+5. Components that don't overlap the original blob are discarded
+
+This strips the over-estimated border pixels and leaves a thinner, more accurate mask.
 
 ---
 
 ### Saving and online learning
 
-**Save and Next** composites your manual strokes on top of the model's mask and writes the result to your output folder as `{original_stem}_mask.png`. Then two things happen:
+**Save and Next** composites your corrections on top of the model mask and writes `{original_stem}_mask.png` to your output folder. Then:
 
-1. The tool moves to the next image immediately.
-2. In the background, the corrected (image, mask) pair is sent to the `/finetune` endpoint. The model runs 5 gradient steps on your correction — **decoder and bottleneck only, encoder frozen** — and saves the updated weights to `crackmark_finetuned.pt`.
+1. The tool moves to the next image **immediately**.
+2. In the background, the corrected (image, mask) pair is sent to `/finetune`. The model runs 5 gradient steps — **decoder only, encoder soft-frozen** — and saves updated weights to `crackmark_finetuned.pt`.
 
-When fine-tuning completes you will see a toast in the bottom-right corner:
+When fine-tuning completes a toast appears:
 
 ```
 Model updated from correction — loss: 0.3142
 ```
 
-The updated weights are used for all subsequent inference in the same session and are loaded automatically on the next server restart.
+Updated weights apply to all subsequent images in the session and load automatically on next server restart.
 
-**Skip** moves to the next image without saving or training.
+**Skip** — moves to the next image without saving or training.
 
 ---
 
@@ -182,48 +182,49 @@ The updated weights are used for all subsequent inference in the same session an
 
 | Key | Action |
 | --- | --- |
-| `D` | Switch to Draw mode |
-| `E` | Switch to Erase mode |
+| `D` | Draw mode |
+| `E` | Erase mode |
 | `Z` | Undo last stroke |
 | `Shift + Z` | Reset all edits |
-| `[` | Make brush smaller |
-| `]` | Make brush larger |
+| `[` | Brush smaller |
+| `]` | Brush larger |
 | `Enter` or `Space` | Save and next |
 | `S` | Skip image |
-| `?` | Toggle shortcut reference panel |
+| `?` | Toggle shortcut panel |
 
 ---
 
-## Output format
+## Output Format
 
 Each saved mask is a grayscale PNG at the same resolution as the input image.
 
-- **White pixels (255)** — crack
-- **Black pixels (0)** — background
+- **White (255)** — crack
+- **Black (0)** — background
 
-The output is the composite of the model's prediction and all your manual strokes applied in order.
+The output is a full-resolution composite of: model prediction → refined draw strokes → vector draw/erase strokes, applied in order.
 
 ---
 
-## Batch processing without the UI
+## Batch Processing (CLI, no UI)
 
-The original OpenCV-based pipeline is still available as a standalone CLI tool:
+The original OpenCV pipeline is available as a standalone CLI:
 
 ```bash
 python crack_segment.py --input "INPUT RAW" --output OUTPUT
 ```
 
-> Note: this uses the hand-tuned OpenCV pipeline, not the deep learning model. For model-based batch inference use `generate_masks.py` from the GNN project.
+> This uses the hand-tuned OpenCV pipeline, not the deep learning model, and does not benefit from fine-tuning. For model-based batch inference use `generate_masks.py` from the GNN project.
 
 ---
 
-## Tech stack
+## Tech Stack
 
 | Layer | Technology |
 | --- | --- |
-| Detection + fine-tuning | PyTorch, HybridGraphUNet (ResNet34d + GNN), torchvision, timm |
-| Server | Python, Flask |
-| Frontend | Vanilla JavaScript, HTML5 Canvas, CSS |
-| Save to disk | File System Access API with download fallback |
+| Model inference + fine-tuning | PyTorch 2.9, HybridGraphUNet (ResNet34d + GNN bottleneck), torchvision, timm |
+| Mask + stroke pixel-fitting | OpenCV — top-hat saliency, connected-component filtering |
+| Server | Python 3.11, Flask (threaded) |
+| Frontend | Vanilla JavaScript, HTML5 Canvas API, CSS custom properties |
+| Save to disk | File System Access API with browser-download fallback |
 
-No frontend frameworks or bundlers. The entire UI is a single HTML file, one JS file, and one CSS file served directly by Flask.
+No frontend frameworks or bundlers. The entire UI is one HTML file, one JS file, and one CSS file served directly by Flask.

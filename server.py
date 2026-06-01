@@ -162,8 +162,75 @@ def analyze():
             binary = (probs > threshold).cpu().numpy().astype(np.uint8) * 255
 
     mask = cv2.resize(binary, (orig_w, orig_h), interpolation=cv2.INTER_NEAREST)
+
+    # Pixel-fit the model's detected regions to the actual crack edges
+    gray = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2GRAY)
+    mask = _refine_model_mask(gray, mask)
+
     _, png = cv2.imencode('.png', mask)
     return Response(png.tobytes(), mimetype='image/png')
+
+
+def _refine_model_mask(gray: np.ndarray, model_mask: np.ndarray) -> np.ndarray:
+    """Thin the model's mask blobs down to the actual crack pixels.
+
+    The model tends to produce blobs wider than the real crack.
+    This processes each detected blob independently so each region
+    gets its own local contrast threshold — the darkest pixels
+    (actual crack) survive, the surrounding over-estimated area is removed.
+    """
+    from crack_segment import gaussian_tophat, remove_illumination
+
+    H, W      = gray.shape
+    model_bin = (model_mask > 127).astype(np.uint8)
+
+    if model_bin.sum() == 0:
+        return model_mask
+
+    # Compute saliency once for the full image
+    norm     = remove_illumination(gray, sigma=100)
+    saliency = np.maximum(
+        gaussian_tophat(norm, sigma=4),
+        gaussian_tophat(norm, sigma=8),
+    )
+
+    dil_k   = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+    close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+
+    num_labels, labels = cv2.connectedComponents(model_bin)
+    result = np.zeros((H, W), np.uint8)
+
+    for lbl in range(1, num_labels):
+        blob   = (labels == lbl).astype(np.uint8)
+        search = cv2.dilate(blob, dil_k)          # slight tolerance around blob
+
+        region_sal = saliency[search > 0]
+        if len(region_sal) == 0 or int(region_sal.max()) < 5:
+            result |= blob                         # can't thin → keep as-is
+            continue
+
+        # Tight threshold: keep only the top 40% of local saliency peak.
+        # This strips the over-estimated border pixels and keeps the dark crack core.
+        thresh  = max(5, int(region_sal.max() * 0.40))
+        refined = ((saliency > thresh) & (search > 0)).astype(np.uint8)
+
+        # Small closing to reconnect hairline breaks caused by tightening
+        refined = cv2.morphologyEx(refined, cv2.MORPH_CLOSE, close_k)
+
+        # Keep sub-components that overlap the original blob
+        n, sub_labels = cv2.connectedComponents(refined)
+        kept = np.zeros((H, W), np.uint8)
+        for sub in range(1, n):
+            sub_comp = (sub_labels == sub).astype(np.uint8)
+            if (sub_comp & blob).sum() > 0:
+                kept |= sub_comp
+
+        if kept.sum() > 0:
+            result |= kept
+        else:
+            result |= blob                         # per-blob fallback
+
+    return result * 255
 
 
 @app.route('/refine-stroke', methods=['POST'])
